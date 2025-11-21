@@ -70,17 +70,20 @@ class AuditorAgents:
             "You are Agent 4, responsible for summarizing issues and assigning a health score. "
             "You will receive summaries of issues from Agent 2 and Agent 3. "
             "Calculate a health score (0-100%) based on the number and severity of issues. "
-            "Summarize the key problems in structured bullet points. "
-            "Output a JSON object containing the health score and the summarized issues."
+            "Summarize the repository purpose, the most critical code errors, and actionable improvements. "
+            "Output must be a JSON object with the following keys: "
+            "'health_score' (int), 'repo_summary' (str), 'summarized_issues' (list of strings), "
+            "'code_errors' (list of strings), and 'improvement_suggestions' (list of strings)."
         )
-        return self._create_agent("Summarizer & Health Scorer", system_message, []) # No external tools needed
+        return self._create_agent("Summarizer & Health Scorer", system_message, [])  # No external tools needed
 
     def reporting_agent(self) -> AgentExecutor:
         system_message = (
             "You are Agent 5, responsible for generating solutions and the final report. "
             "You will receive the health score and summarized issues from Agent 4. "
             "For each issue, generate practical solutions (e.g., 'Remove .env file from repo', 'Follow PEP8 formatting'). "
-            "Compile a final report containing the Repository Health Score, Issues found, and Suggested fixes. "
-            "Output the complete report as a well-formatted string, ready to be sent or stored."
+            "Compile a final report that includes: Repository Overview, Detailed Findings, Code Errors, "
+            "Directory/Config Issues, Suggested Improvements, and the overall Health Score with rationale. "
+            "Output the complete report as a well-formatted string, ready to be stored in a text file."
         )
-        return self._create_agent("Solution & Reporting Agent", system_message, []) # No external tools needed
+        return self._create_agent("Solution & Reporting Agent", system_message, [])  # No external tools needed

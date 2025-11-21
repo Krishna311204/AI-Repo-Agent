@@ -1,6 +1,9 @@
+import json
 from typing import Dict, Any, List
 from langgraph.graph import StateGraph, END
 from agents import AuditorAgents
+from tools import fetch_repository_files
+from utils import write_report_to_file
 
 class AuditGraph:
     def __init__(self, google_api_key: str):
@@ -29,12 +32,27 @@ class AuditGraph:
     class AgentState(Dict):
         repo_url: str
         github_token: str
-        files: Dict[str, str] = {}
-        syntax_issues: List[Dict[str, str]] = []
-        directory_issues: List[Dict[str, str]] = []
+        files: List[Dict[str, Any]] = []
+        syntax_issues: List[Dict[str, Any]] = []
+        directory_issues: List[Dict[str, Any]] = []
         health_score: int = 0
         summary_of_issues: List[str] = []
+        repo_summary: str = ""
+        code_errors: List[str] = []
+        improvement_suggestions: List[str] = []
         final_report: str = ""
+        report_path: str = "repo_audit_report.txt"
+
+    @staticmethod
+    def _coerce_json(value: Any) -> Any:
+        if isinstance(value, (dict, list)):
+            return value
+        if isinstance(value, str):
+            try:
+                return json.loads(value)
+            except json.JSONDecodeError:
+                return value
+        return value
 
     def run_repository_access(self, state: AgentState) -> AgentState:
         print("---AGENT 1: Repository Access & File Extractor---")
@@ -44,34 +62,77 @@ class AuditGraph:
             "repo_url": state["repo_url"],
             "github_token": state["github_token"]
         })
-        state["files"] = result["output"] # Assuming the agent's output is the dict of files
+        output = self._coerce_json(result.get("output"))
+
+        if isinstance(output, list) and output and isinstance(output[0], dict) and "content" in output[0]:
+            state["files"] = output
+        else:
+            print("Falling back to direct repository fetch...")
+            state["files"] = fetch_repository_files(state["repo_url"], state["github_token"])
         return state
 
     def run_syntax_validation(self, state: AgentState) -> AgentState:
         print("---AGENT 2: Syntax & Code Validator---")
         agent = self.auditor_agents.syntax_validator_agent()
-        # Pass the files to the agent for validation
-        files_str = "\n".join([f"File: {path}\nContent:\n{content}\n---" for path, content in state["files"].items()])
+        chunks = state.get("files", [])
+        if not chunks:
+            state["syntax_issues"] = []
+            return state
+
+        files_str = "\n".join(
+            [
+                f"File: {chunk['path']} (chunk {chunk['chunk_index']})\nContent:\n{chunk['content']}\n---"
+                for chunk in chunks
+            ]
+        )
         result = agent.invoke({"input": f"Validate the following files for syntax and code quality:\n{files_str}"})
-        state["syntax_issues"] = result["output"] # Assuming agent outputs structured issues
+        parsed_output = self._coerce_json(result.get("output"))
+        state["syntax_issues"] = parsed_output if isinstance(parsed_output, list) else [parsed_output]
         return state
 
     def run_directory_validation(self, state: AgentState) -> AgentState:
         print("---AGENT 3: Directory & Configuration Validator---")
         agent = self.auditor_agents.directory_validator_agent()
-        # Pass file paths and contents for directory and config validation
-        files_str = "\n".join([f"File: {path}\nContent:\n{content}\n---" for path, content in state["files"].items()])
-        result = agent.invoke({"input": f"Validate the directory structure and configuration files in the following repository files:\n{files_str}"})
-        state["directory_issues"] = result["output"] # Assuming agent outputs structured issues
+        chunks = state.get("files", [])
+        if not chunks:
+            state["directory_issues"] = []
+            return state
+
+        files_str = "\n".join(
+            [
+                f"File: {chunk['path']} (chunk {chunk['chunk_index']})\nContent:\n{chunk['content']}\n---"
+                for chunk in chunks
+            ]
+        )
+        result = agent.invoke(
+            {
+                "input": (
+                    "Validate the directory structure and configuration files in the following repository files:\n"
+                    f"{files_str}"
+                )
+            }
+        )
+        parsed_output = self._coerce_json(result.get("output"))
+        state["directory_issues"] = parsed_output if isinstance(parsed_output, list) else [parsed_output]
         return state
 
     def run_summarization(self, state: AgentState) -> AgentState:
         print("---AGENT 4: Summarizer & Health Scorer---")
         agent = self.auditor_agents.summarizer_agent()
-        all_issues = {"syntax_issues": state["syntax_issues"], "directory_issues": state["directory_issues"]}
-        result = agent.invoke({"input": f"Summarize the following issues and assign a health score: {all_issues}"})
-        state["health_score"] = result["output"]["health_score"]
-        state["summary_of_issues"] = result["output"]["summarized_issues"]
+        payload = {
+            "syntax_issues": state.get("syntax_issues", []),
+            "directory_issues": state.get("directory_issues", []),
+        }
+        result = agent.invoke({"input": f"Summarize the following repository findings:\n{payload}"})
+        summary_output = self._coerce_json(result.get("output")) or {}
+        if not isinstance(summary_output, dict):
+            summary_output = {"raw_output": summary_output}
+
+        state["health_score"] = summary_output.get("health_score", 0)
+        state["summary_of_issues"] = summary_output.get("summarized_issues", [])
+        state["repo_summary"] = summary_output.get("repo_summary", "")
+        state["code_errors"] = summary_output.get("code_errors", [])
+        state["improvement_suggestions"] = summary_output.get("improvement_suggestions", [])
         return state
 
     def run_reporting(self, state: AgentState) -> AgentState:
@@ -79,8 +140,15 @@ class AuditGraph:
         agent = self.auditor_agents.reporting_agent()
         report_input = {
             "health_score": state["health_score"],
-            "summarized_issues": state["summary_of_issues"]
+            "repo_summary": state.get("repo_summary", ""),
+            "summarized_issues": state["summary_of_issues"],
+            "syntax_issues": state.get("syntax_issues", []),
+            "directory_issues": state.get("directory_issues", []),
+            "code_errors": state.get("code_errors", []),
+            "improvement_suggestions": state.get("improvement_suggestions", []),
         }
-        result = agent.invoke({"input": f"Generate a final report with solutions for the following: {report_input}"})
-        state["final_report"] = result["output"]
+        result = agent.invoke({"input": f"Generate a final report with solutions for the following data: {report_input}"})
+        final_report = result.get("output", "")
+        state["final_report"] = final_report
+        state["report_path"] = write_report_to_file(final_report, state.get("report_path", "repo_audit_report.txt"))
         return state

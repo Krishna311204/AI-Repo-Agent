@@ -1,6 +1,9 @@
 import os
 import subprocess
 import base64
+from pathlib import Path
+from typing import Any, Dict, List
+
 from github import Github
 
 def clone_repository(repo_url: str, local_path: str):
@@ -22,8 +25,8 @@ def get_repo_files_github_api(repo_url: str, github_token: str) -> dict:
     Returns a dictionary where keys are file paths and values are file contents.
     """
     g = Github(github_token)
-    owner, repo_name = repo_url.split('/')[-2:]
-    repo = g.get_user(owner).get_repo(repo_name)
+    owner, repo_name = repo_url.rstrip("/").split('/')[-2:]
+    repo = g.get_repo(f"{owner}/{repo_name}")
     
     files = {}
     contents = repo.get_contents("")
@@ -37,7 +40,7 @@ def get_repo_files_github_api(repo_url: str, github_token: str) -> dict:
                 files[file_content.path] = decoded_content
             except Exception as e:
                 print(f"Could not decode file {file_content.path}: {e}")
-                files[file_content.path] = "" # Store empty content or handle error as needed
+                files[file_content.path] = ""  # Store empty content or handle error as needed
     return files
 
 def get_file_contents_local(local_path: str) -> dict:
@@ -55,5 +58,66 @@ def get_file_contents_local(local_path: str) -> dict:
                     files[relative_path] = f.read()
             except Exception as e:
                 print(f"Could not read file {file_path}: {e}")
-                files[relative_path] = "" # Store empty content or handle error as needed
+                files[relative_path] = ""  # Store empty content or handle error as needed
     return files
+
+
+def _chunk_text(content: str, chunk_size: int = 2000, overlap: int = 200) -> List[Dict[str, int]]:
+    """
+    Splits content into overlapping chunks and tracks character ranges for each chunk.
+    """
+    if chunk_size <= overlap:
+        raise ValueError("chunk_size must be greater than overlap.")
+
+    segments: List[Dict[str, int]] = []
+    start = 0
+    length = len(content)
+
+    if length == 0:
+        return [{"start": 0, "end": 0}]
+
+    while start < length:
+        end = min(length, start + chunk_size)
+        segments.append({"start": start, "end": end})
+        if end == length:
+            break
+        start = max(0, end - overlap)
+
+    return segments
+
+
+def chunk_repository_files(
+    files: Dict[str, str],
+    chunk_size: int = 2000,
+    overlap: int = 200,
+) -> List[Dict[str, Any]]:
+    """
+    Converts a dictionary of full file contents into chunked payloads to avoid context overflow.
+    """
+    chunked_files: List[Dict[str, Any]] = []
+
+    for path, content in files.items():
+        segments = _chunk_text(content or "", chunk_size=chunk_size, overlap=overlap)
+        for index, segment in enumerate(segments):
+            chunk_content = content[segment["start"]:segment["end"]] if content else ""
+            chunked_files.append(
+                {
+                    "path": path,
+                    "chunk_index": index,
+                    "char_start": segment["start"],
+                    "char_end": segment["end"],
+                    "content": chunk_content.strip(),
+                }
+            )
+
+    return chunked_files
+
+
+def write_report_to_file(report_text: str, output_path: str = "repo_audit_report.txt") -> str:
+    """
+    Writes the final audit report to disk and returns the absolute path.
+    """
+    path = Path(output_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(report_text, encoding="utf-8")
+    return str(path.resolve())
